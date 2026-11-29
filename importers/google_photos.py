@@ -12,8 +12,10 @@ Files (both under var/, which is git-ignored):
 from __future__ import annotations
 
 import os
+import threading
+import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 SCOPE = "https://www.googleapis.com/auth/photospicker.mediaitems.readonly"
 API = "https://photospicker.googleapis.com/v1"
@@ -21,6 +23,10 @@ MAX_ITEMS = 10  # photos per import
 MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024
 DOWNLOAD_SIZE = "=w2048-h2048"  # a scaled copy is enough for a portfolio
 TIMEOUT = 30
+PASTE_REDIRECT = "http://localhost:8765/"  # nothing listens there: the user copies the address back
+PASTE_TTL_SECONDS = 600
+_pending: dict[str, tuple[str, float]] = {}  # state -> (PKCE verifier, start time); one use each
+_pending_lock = threading.Lock()
 
 
 class GooglePhotosError(Exception):
@@ -85,6 +91,52 @@ def sign_in():
         raise GooglePhotosError("sign_in_failed", "Google sign-in was not completed. Try again.") from exc
     _save_token(creds)
     return creds
+
+
+def _flow():
+    from google_auth_oauthlib.flow import InstalledAppFlow
+    if not client_secret_path().is_file():
+        raise GooglePhotosError("not_configured", f"Missing {client_secret_path()}.")
+    try:
+        return InstalledAppFlow.from_client_secrets_file(str(client_secret_path()), [SCOPE],
+                                                         redirect_uri=PASTE_REDIRECT, autogenerate_code_verifier=True)
+    except (ValueError, OSError) as exc:
+        raise GooglePhotosError("not_configured", "client_secret.json is not a Desktop app client.") from exc
+
+
+def begin_paste_sign_in() -> str:
+    """Google address to open on ANY device. Works when the browser is not on this PC."""
+    flow = _flow()
+    url, state = flow.authorization_url(prompt="consent")
+    now = time.time()
+    with _pending_lock:
+        for old in [s for s, (_, t) in _pending.items() if now - t > PASTE_TTL_SECONDS]:
+            del _pending[old]
+        _pending[state] = (flow.code_verifier, now)
+    return url
+
+
+def finish_paste_sign_in(address: str):
+    """Finish with the address the user copied from the page that did not load."""
+    parts = urlsplit((address or "").strip())
+    query = parse_qs(parts.query)
+    state, code = query.get("state", [""])[0], query.get("code", [""])[0]
+    if f"{parts.scheme}://{parts.netloc}/" != PASTE_REDIRECT or not state or not (code or "error" in query):
+        raise GooglePhotosError("bad_address", "That is not the address from the last page. Copy all of it.")
+    with _pending_lock:
+        verifier, started = _pending.pop(state, (None, 0.0))
+    if verifier is None or time.time() - started > PASTE_TTL_SECONDS:
+        raise GooglePhotosError("expired", "This sign-in has expired or was already used. Start again.")
+    if not code:
+        raise GooglePhotosError("sign_in_failed", "Google sign-in was refused. Start again.")
+    flow = _flow()
+    flow.code_verifier = verifier
+    try:
+        flow.fetch_token(code=code)
+    except Exception:  # wrong or used code, network: the message could quote the code, so it is dropped
+        raise GooglePhotosError("sign_in_failed", "Google did not accept this sign-in. Start again.") from None
+    _save_token(flow.credentials)
+    return flow.credentials
 
 
 def sign_out() -> None:

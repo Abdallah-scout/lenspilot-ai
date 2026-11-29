@@ -171,7 +171,9 @@ class Sandbox:
         pid = record["photo_id"]
         if not IMPORTED_ID_RE.fullmatch(pid):
             raise SandboxError("invalid_arguments", f"Not an imported photo id: {pid!r}")
-        record = {**record, "file": f"{pid}.jpg", "visibility": "private", "client_consent": "pending"}
+        record = {**record, "file": f"{pid}.jpg", "visibility": "private", "client_consent": "pending",
+                  "override": "auto"}
+        record.pop("privacy_review", None)
         with _CATALOG_LOCK:
             photos = self._full_catalog()
             if any(p["photo_id"] == pid for p in photos):
@@ -184,7 +186,7 @@ class Sandbox:
 
     def update_imported_photo(self, photo_id: str, *, title: str, category: str,
                               visibility: str, client_consent: str, description: str | None = None) -> None:
-        """Record the human's decision about an imported photo. Fixture photos cannot be changed."""
+        """A human decides by hand. This always wins over the Privacy agent. Fixtures cannot be changed."""
         allowed = (visibility in ("public", "private") and client_consent in ("granted", "pending", "denied")
                    and category in ("restaurant", "interior", "people", "event"))
         if not IMPORTED_ID_RE.fullmatch(photo_id) or not allowed:
@@ -193,8 +195,41 @@ class Sandbox:
             self.get_photo(photo_id)
             self._write_catalog([
                 {**p, "title": title, "category": category, "visibility": visibility,
-                 "client_consent": client_consent,
+                 "client_consent": client_consent, "override": "manual",
                  "description": p.get("description", "") if description is None else description} if p["photo_id"] == photo_id else p
+                for p in self._full_catalog()])
+
+    def photos_to_review(self) -> list[str]:
+        """Imported photos without a decision, neither by the Privacy agent nor by hand."""
+        return [p["photo_id"] for p in self._full_catalog() if IMPORTED_ID_RE.fullmatch(p["photo_id"])
+                and p.get("override", "auto") == "auto" and not p.get("privacy_review")]
+
+    def apply_review(self, photo_id: str, decision: dict) -> None:
+        """Store a Privacy agent decision. Never touches a fixture or a photo decided by hand."""
+        with _CATALOG_LOCK:
+            if photo_id not in self.photos_to_review():
+                raise SandboxError("invalid_arguments", "This photo is not waiting for a privacy review.")
+            clean = decision.get("verdict") == "publishable" and decision.get("reasons") == []
+            changes = {"override": "auto", "visibility": "public" if clean else "private",
+                       "client_consent": "at_approval" if clean else "pending",
+                       "privacy_review": {"verdict": "publishable" if clean else "private",
+                                          "reasons": list(decision.get("reasons") or ([] if clean else ["unsure"])),
+                                          "people": decision.get("people")}}
+            if decision.get("title"):
+                changes["title"] = decision["title"]
+            if decision.get("category") in ("restaurant", "interior", "people", "event"):
+                changes["category"] = decision["category"]
+            changes["description"] = decision.get("description") or ""
+            self._write_catalog([{**p, **changes} if p["photo_id"] == photo_id else p for p in self._full_catalog()])
+
+    def reset_review(self, photo_id: str) -> None:
+        """Back to automatic: private until the Privacy agent looks at it again."""
+        if not IMPORTED_ID_RE.fullmatch(photo_id):
+            raise SandboxError("invalid_arguments", "Only imported photos can be reviewed.")
+        with _CATALOG_LOCK:
+            self._write_catalog([
+                {**{k: v for k, v in p.items() if k != "privacy_review"}, "override": "auto",
+                 "visibility": "private", "client_consent": "pending"} if p["photo_id"] == photo_id else p
                 for p in self._full_catalog()])
 
     def _write_catalog(self, photos: list[dict]) -> None:

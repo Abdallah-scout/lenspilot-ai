@@ -60,7 +60,16 @@ def _drive(state) -> None:
                 mark = "✓" if r.status == "success" else "✗"
                 box.write(f"{mark} Step {r.step}: {r.tool} ({r.status}{', ' + r.error_code if r.error_code else ''})")
             seen = len(s.tool_history)
-        final = agent.run(state.run_id, on_step=on_step)
+        def on_review(event):
+            if event["photo_id"] is None:
+                box.write(f"Privacy agent stopped: {event['reasons'][0]} Unchecked photos stay private.")
+            else:
+                why = f" ({', '.join(event['reasons'])})" if event["reasons"] else ""
+                box.write(f"Privacy agent: {event['photo_id']} is {event['verdict']}{why}")
+
+        if agent.privacy and not state.llm_calls and agent.privacy.tools.pending():
+            box.write("Privacy agent is looking at new photos (about 15 seconds each).")
+        final = agent.run(state.run_id, on_step=on_step, on_review=on_review)
         box.update(label=f"Paused: {final.status.value}", state="complete")
     st.rerun()
 

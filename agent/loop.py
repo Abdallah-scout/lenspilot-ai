@@ -77,7 +77,7 @@ class ApprovalMismatch(Exception):
 
 class Agent:
     def __init__(self, *, provider: ModelProvider, registry: ToolRegistry, store: RunStore,
-                 sandbox, approvals, quality, limits: Limits | None = None):
+                 sandbox, approvals, quality, limits: Limits | None = None, privacy=None):
         self.provider = provider
         self.registry = registry
         self.store = store
@@ -85,6 +85,7 @@ class Agent:
         self.approvals = approvals
         self.quality = quality
         self.limits = limits or Limits()
+        self.privacy = privacy  # Privacy agent, or None
 
     # ------------------------------------------------------------------ public API
     def start(self, request: str, limits: Limits | None = None) -> AgentState:
@@ -120,16 +121,34 @@ class Agent:
                 self._commit(st, was_terminal=False)
             return st
 
-    def run(self, run_id: str, on_step: Callable[[AgentState], None] | None = None) -> AgentState:
+    def run(self, run_id: str, on_step: Callable[[AgentState], None] | None = None,
+            on_review: Callable[[dict], None] | None = None) -> AgentState:
         """Step until the run pauses or stops. Hard-bounded independently of the state checks."""
         st = self.store.load(run_id)
         # One graph step = one turn, so recursion_limit bounds the run even if every other check failed.
         try:
-            RUN_GRAPH.invoke({"status": st.status.value}, context=RunContext(self, run_id, on_step),
-                             config=self._graph_config(st, st.limits.max_llm_calls + 1))
+            RUN_GRAPH.invoke({"status": st.status.value}, context=RunContext(self, run_id, on_step, on_review),
+                             config=self._graph_config(st, st.limits.max_llm_calls + 2))
         except GraphRecursionError:
             pass
         return self.store.load(run_id)
+
+    def review_privacy(self, run_id: str, on_review: Callable[[dict], None] | None = None) -> None:
+        """Let the Privacy agent decide about new photos, once, before the first model call."""
+        st = self.store.load(run_id)
+        if self.privacy is None or st.status != AgentStatus.RUNNING or st.llm_calls:
+            return
+
+        def record(event: dict) -> None:
+            self._tracer(st).emit("privacy_review", **event)
+            if on_review:
+                on_review(event)
+
+        outcome = self.privacy.review(record)
+        if outcome["error"]:
+            self._tracer(st).emit("privacy_review_stopped", error_message=outcome["error"])
+            if on_review:
+                on_review({"photo_id": None, "verdict": "stopped", "reasons": [outcome["error"]]})
 
     def approve(self, run_id: str, proposal_hash: str) -> AgentState:
         with _run_lock(run_id):

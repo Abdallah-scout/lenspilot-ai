@@ -35,9 +35,15 @@ PUBLIC_FIELDS = (
 )
 
 
+def _blocked_import(photo: dict) -> bool:
+    """Personal photo that may not be published: its title and description stay out of the model."""
+    return photo["photo_id"].startswith("gp_") and not check_publication_eligibility(photo).allowed
+
+
 def list_photos(ctx: ToolContext, args: ListPhotosInput) -> ToolResult:
     photos = [
-        {"photo_id": p["photo_id"], "title": p["title"], "category": p["category"], "shoot": p["shoot"]}
+        {"photo_id": p["photo_id"], "title": "Blocked photo" if _blocked_import(p) else p["title"],
+         "category": p["category"], "shoot": p["shoot"]}
         for p in ctx.sandbox.catalog()
         if args.category is None or p["category"] == args.category
     ]
@@ -58,8 +64,9 @@ def get_photo_metadata(ctx: ToolContext, args: PhotoIdsInput) -> ToolResult:
             continue
         meta = {k: p.get(k) for k in PUBLIC_FIELDS}
         eligibility = check_publication_eligibility(p)
-        # A blocked imported photo is personal: its description does not reach the model.
-        hide = pid.startswith("gp_") and not eligibility.allowed
+        hide = _blocked_import(p)
+        if hide:
+            meta["title"] = "Blocked photo"
         meta["description"] = wrap_untrusted("" if hide else p.get("description", ""))  # untrusted free text
         meta["publication_eligibility"] = eligibility.__dict__
         found.append(meta)
@@ -144,6 +151,7 @@ def publish_photo(ctx: ToolContext, args: PublishInput) -> ToolResult:
             "run_id": args.run_id,
             "proposal_hash": args.proposal_hash,
             "approved_by": "human",
+            "consent_basis": photo["client_consent"],
             "published_at": datetime.now(timezone.utc).isoformat(),
         }
         stored, created = ctx.sandbox.write_publication(key, record, image_src)

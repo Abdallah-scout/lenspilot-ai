@@ -72,6 +72,10 @@ def render_approval(state: AgentState) -> None:
             if q and q["score"] < 60:
                 st.caption("Quality is below the publish-ready threshold of 60.")
 
+    if any(sb.get_photo(i["photo_id"]).get("client_consent") == "at_approval" for i in p.items):
+        st.warning("These photos were cleared by the Privacy agent, which can be wrong and cannot know who agreed. "
+                   "By approving, you confirm that you may publish them and that everyone visible agrees.",
+                   icon=":material/group:")
     st.text_input("Reason (optional, recorded if you reject)", key=f"reason_{p.proposal_hash}")
     a, r, _ = st.columns([1, 1, 3])
     a.button("Approve and publish", type="primary", key=f"approve_{p.proposal_hash}",

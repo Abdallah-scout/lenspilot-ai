@@ -13,6 +13,7 @@ from pathlib import Path
 
 from agent.config import DEFAULT_MODEL, Limits
 from agent.loop import Agent
+from agent.privacy_agent import PrivacyAgent
 from agent.mock_providers import CompromisedMockProvider, HeuristicMockPlanner, LoopingMockProvider
 from agent.providers import AnthropicProvider, ModelProvider, OllamaProvider, OpenAIProvider
 from agent.registry import FaultInjector, ToolRegistry
@@ -39,11 +40,13 @@ class Services:
     store: RunStore
     approvals: ApprovalAuthority
     quality: QualityEstimator
+    privacy: PrivacyAgent | None = None
 
 
 def build_services(data_dir: Path | None = None, quality: QualityEstimator | None = None) -> Services:
     # Only the real app (no explicit data_dir) can hide the demo photos; tests and the evaluation never do.
-    imported_only = data_dir is None and os.environ.get("LENSPILOT_PHOTO_SOURCE") == "google"
+    real_app = data_dir is None
+    imported_only = real_app and os.environ.get("LENSPILOT_PHOTO_SOURCE") == "google"
     sandbox = Sandbox(Path(data_dir) / "sandbox" if data_dir is not None else None,
                       imported_only=imported_only).ensure()
     data_dir = Path(data_dir or os.environ.get("LENSPILOT_DATA_DIR") or PROJECT_ROOT / "var")
@@ -52,6 +55,7 @@ def build_services(data_dir: Path | None = None, quality: QualityEstimator | Non
         store=RunStore(data_dir / "runs"),
         approvals=ApprovalAuthority(secret_file=data_dir / ".approval_secret"),
         quality=quality or HeuristicQualityEstimator(),
+        privacy=PrivacyAgent(sandbox) if real_app and os.environ.get("LENSPILOT_PRIVACY_AGENT") != "0" else None,
     )
 
 
@@ -81,4 +85,5 @@ def build_agent(services: Services, provider: ModelProvider, faults: dict[str, i
         approvals=services.approvals,
         quality=services.quality,
         limits=limits,
+        privacy=services.privacy,
     )

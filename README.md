@@ -61,10 +61,13 @@ not reliable enough (invented ids, wrong argument names).
   captions are not sent.
 * **Google Photos** (`importers/`, page *Import photos*): save your OAuth client (type *Desktop app*,
   Photos Picker API enabled) as `var/google/client_secret.json`. Only photos you pick are copied.
-  EXIF and GPS are removed, and they stay private with consent pending until you mark them.
+  EXIF and GPS are removed, and they stay private until the Privacy agent or you decide.
   `LENSPILOT_PHOTO_SOURCE=google` in `.env` hides the demo photos and the Gallery page in the app.
-* **Photo descriptions** (`importers/vision.py`): the *Describe this photo* button asks a local vision model
-  (`ollama pull qwen3-vl:8b`) for a draft. A human checks and saves it, then the agent can read it.
+* **Two agents**: the *Privacy agent* (`agent/privacy_agent.py`) looks at each imported photo with a local
+  vision model (`ollama pull qwen3-vl:8b`) and reports what it sees; code decides whether it may be used.
+  The *Portfolio agent* (`agent/loop.py`) then writes and proposes the post. Reason for two: separation of
+  privilege, neither can do the other's job. A human still approves the exact post, which also confirms
+  consent. `LENSPILOT_PRIVACY_AGENT=0` turns the Privacy agent off (photos then need a decision by hand).
 
 ## Architecture
 

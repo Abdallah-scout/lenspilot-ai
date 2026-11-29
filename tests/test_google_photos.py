@@ -336,3 +336,107 @@ def test_new_categories_work_end_to_end(make_agent, services, category, collecti
     st = agent.run(agent.start("post").run_id)
     agent.approve(st.run_id, st.pending_approval.proposal_hash)
     assert published_count(services) == 1
+
+
+# ----------------------------------------------------------------- sign-in from a phone
+@pytest.fixture
+def oauth(tmp_path, monkeypatch):
+    """A fake Desktop client and a fake token exchange. Nothing reaches Google."""
+    import json as _json
+    from google_auth_oauthlib.flow import InstalledAppFlow
+    monkeypatch.setenv("LENSPILOT_DATA_DIR", str(tmp_path))
+    gp._pending.clear()
+    gp.client_secret_path().parent.mkdir(parents=True)
+    gp.client_secret_path().write_text(_json.dumps({"installed": {
+        "client_id": "test-id", "client_secret": "test-only", "redirect_uris": ["http://localhost"],
+        "auth_uri": "https://accounts.google.com/o/oauth2/auth", "token_uri": "https://oauth2.googleapis.com/token"}}))
+    used = []
+
+    def fetch(self, **kw):
+        if kw["code"] == "bad":
+            raise ValueError("invalid_grant: bad")
+        used.append((kw["code"], self.code_verifier))
+    monkeypatch.setattr(InstalledAppFlow, "fetch_token", fetch)
+    monkeypatch.setattr(InstalledAppFlow, "credentials",
+                        property(lambda self: SimpleNamespace(to_json=lambda: "{}", token="t")))
+    yield used
+    gp._pending.clear()
+
+
+def _start():
+    from urllib.parse import parse_qs, urlsplit
+    url = gp.begin_paste_sign_in()
+    return url, parse_qs(urlsplit(url).query)
+
+
+def test_phone_sign_in_uses_pkce_state_and_the_narrow_scope(oauth):
+    url, q = _start()
+    assert url.startswith("https://accounts.google.com/") and q["scope"] == [gp.SCOPE]
+    assert q["code_challenge_method"] == ["S256"] and q["state"][0] and q["redirect_uri"] == [gp.PASTE_REDIRECT]
+    assert "test-only" not in url
+
+
+def test_phone_sign_in_finishes_once(oauth):
+    _, q = _start()
+    address = f"{gp.PASTE_REDIRECT}?state={q['state'][0]}&code=good"
+    gp.finish_paste_sign_in("  " + address + "\n")
+    assert oauth[0][0] == "good" and len(oauth[0][1]) >= 43 and gp.token_path().is_file()
+    with pytest.raises(gp.GooglePhotosError) as err:
+        gp.finish_paste_sign_in(address)
+    assert err.value.code == "expired"
+
+
+@pytest.mark.parametrize("address", ["", "hello", "https://evil.example/?state=x&code=y", "http://localhost:8765/",
+                                     "http://localhost:8765/?code=y", "http://localhost:9999/?state=x&code=y",
+                                     "http://localhost:8765@evil.example/?state=x&code=y"])
+def test_phone_sign_in_refuses_other_addresses(oauth, address):
+    _start()
+    with pytest.raises(gp.GooglePhotosError) as err:
+        gp.finish_paste_sign_in(address)
+    assert err.value.code == "bad_address" and oauth == []
+
+
+def test_phone_sign_in_refuses_a_state_this_app_did_not_start(oauth):
+    _start()
+    with pytest.raises(gp.GooglePhotosError) as err:
+        gp.finish_paste_sign_in(f"{gp.PASTE_REDIRECT}?state=forged&code=good")
+    assert err.value.code == "expired" and oauth == []
+
+
+def test_phone_sign_in_expires(oauth, monkeypatch):
+    _, q = _start()
+    real = gp.time.time
+    monkeypatch.setattr(gp.time, "time", lambda: real() + gp.PASTE_TTL_SECONDS + 1)
+    with pytest.raises(gp.GooglePhotosError) as err:
+        gp.finish_paste_sign_in(f"{gp.PASTE_REDIRECT}?state={q['state'][0]}&code=good")
+    assert err.value.code == "expired" and oauth == []
+
+
+@pytest.mark.parametrize("tail", ["&error=access_denied", "&code=bad"])
+def test_refused_sign_in_saves_nothing_and_quotes_nothing(oauth, tail):
+    _, q = _start()
+    with pytest.raises(gp.GooglePhotosError) as err:
+        gp.finish_paste_sign_in(f"{gp.PASTE_REDIRECT}?state={q['state'][0]}{tail}")
+    assert err.value.code == "sign_in_failed" and "bad" not in err.value.message and err.value.__cause__ is None
+    assert not gp.token_path().exists()
+
+
+def test_sign_in_page_works_without_opening_a_window_on_the_pc(oauth, monkeypatch):
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+    monkeypatch.delenv("LENSPILOT_SANDBOX_DIR", raising=False)
+    monkeypatch.setattr(gp, "sign_in", lambda: pytest.fail("must not open a browser on the PC"))
+    st.cache_resource.clear()
+
+    def script():
+        from ui import google_import
+        google_import.render()
+
+    at = AppTest.from_function(script, default_timeout=30).run()
+    next(b for b in at.button if b.label == "Sign in with Google").click().run()
+    assert not at.exception
+    state = next(iter(gp._pending))
+    at.text_input[0].set_value(f"{gp.PASTE_REDIRECT}?state={state}&code=good")
+    next(b for b in at.button if b.label == "Finish sign-in").click().run()
+    assert not at.exception and oauth and oauth[0][0] == "good"
+    st.cache_resource.clear()

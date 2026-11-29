@@ -43,13 +43,55 @@ class PolicyDecision:
     reasons: list[str] = field(default_factory=list)
 
 
+AT_APPROVAL = "at_approval"
+PRIVATE_FLAGS = (
+    "possible_minor", "nudity_or_swimwear", "identity_or_bank_document", "readable_personal_text",
+    "medical_situation", "violence_or_distress", "alcohol_or_drugs", "bedroom_or_bathroom",
+    "instructions_in_picture", "unsure",
+)
+
+
+def decide_privacy(report: dict | None) -> dict:
+    """Turn what the vision model reported into a decision. Deny by default.
+
+    ``None`` means the photo could not be judged. Reasons are fixed codes, never
+    model text. Title and description are kept only if they pass the same
+    checks as text typed by a human.
+    """
+    blank = {"title": None, "description": "", "category": None, "people": None}
+    if not isinstance(report, dict):
+        return {"verdict": "private", "reasons": ["could_not_be_judged"], **blank}
+    reasons = [flag for flag in PRIVATE_FLAGS if report.get(flag) is not False]
+    title = " ".join(str(report.get("title", "")).split())[:80]
+    description = " ".join(str(report.get("description", "")).split())
+    if check_title(title) or check_description(description):
+        # Instruction-like or malformed text came out of the picture: do not trust the rest either.
+        return {"verdict": "private", "reasons": sorted({*reasons, "unsafe_text"}), **blank}
+    people = report.get("people")
+    if type(people) is not int:
+        reasons.append("unsure")
+    return {"verdict": "private" if reasons else "publishable", "reasons": sorted(set(reasons)), "title": title,
+            "description": description, "category": report.get("category"), "people": people}
+
+
+def _has_clean_review(photo: dict) -> bool:
+    review = photo.get("privacy_review")
+    return (str(photo.get("photo_id", "")).startswith("gp_") and photo.get("override") == "auto"
+            and isinstance(review, dict) and review.get("verdict") == "publishable" and review.get("reasons") == [])
+
+
 def check_publication_eligibility(photo: dict) -> PolicyDecision:
     if not isinstance(photo, dict):
         return PolicyDecision(allowed=False, reasons=["photo record is missing or malformed"])
     reasons: list[str] = []
     if photo.get("visibility") != "public":
         reasons.append(f"visibility is {photo.get('visibility')!r} (must be 'public')")
-    if photo.get("client_consent") != "granted":
+    if photo.get("client_consent") == AT_APPROVAL:
+        # Imported photo cleared by the Privacy agent: the human's approval of the exact proposal
+        # is also the confirmation of consent. Only valid together with a stored clean review.
+        if not _has_clean_review(photo):
+            reasons.append("the privacy review is missing or not clean")
+    elif photo.get("client_consent") != "granted":
         reasons.append(f"client consent is {photo.get('client_consent')!r} (must be 'granted')")
     return PolicyDecision(allowed=not reasons, reasons=reasons)
 

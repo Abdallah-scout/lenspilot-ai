@@ -1,7 +1,7 @@
 """Turn downloaded photos into safe sandbox records (owner of the rules: Skander).
 
-  * deny by default: a new photo is private with consent pending, so the
-    existing policy (security/policy.py) refuses it until a human marks it;
+  * deny by default: a new photo is private with consent pending until the
+    Privacy agent (agent/privacy_agent.py) or a human decides;
   * the image is decoded and re-encoded, so EXIF (GPS position, camera serial)
     and anything appended to the file are dropped;
   * no text from Google (file name, camera name) enters the catalog, so it

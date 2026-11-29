@@ -6,7 +6,7 @@ Two small graphs, both compiled without a checkpointer:
     START -> check_budget -> call_model -> run_tools -> wait_for_human -> END
     START -> publish -> END
   RUN GRAPH (repeats turns until the run pauses or stops)
-    START -> turn -> turn -> ... -> END
+    START -> privacy_review -> turn -> turn -> ... -> END
 
 Why no LangGraph checkpointer / interrupt(): the human pause is already a
 persisted state (WAITING_FOR_APPROVAL in var/runs/<id>/state.json) that is
@@ -64,6 +64,7 @@ class RunContext:
     agent: Any
     run_id: str
     on_step: Callable[[AgentState], None] | None = None
+    on_review: Callable[[dict], None] | None = None
 
 
 def _summary(st: AgentState) -> dict:
@@ -120,6 +121,12 @@ def build_turn_graph():
 
 
 # ---- run graph -------------------------------------------------------------
+def privacy_review(state: RunLoopState, runtime: Runtime[RunContext]) -> dict:
+    ctx = runtime.context
+    ctx.agent.review_privacy(ctx.run_id, ctx.on_review)  # Agent 1; Agent 2 is the turn loop
+    return {}
+
+
 def turn(state: RunLoopState, runtime: Runtime[RunContext]) -> dict:
     ctx = runtime.context
     st = ctx.agent.step(ctx.run_id)  # takes the run lock, loads and saves state.json
@@ -131,7 +138,9 @@ def turn(state: RunLoopState, runtime: Runtime[RunContext]) -> dict:
 def build_run_graph():
     g = StateGraph(RunLoopState, context_schema=RunContext)
     g.add_node("turn", turn)
-    g.add_edge(START, "turn")
+    g.add_node("privacy_review", privacy_review)
+    g.add_edge(START, "privacy_review")
+    g.add_edge("privacy_review", "turn")
     g.add_conditional_edges("turn", _running, {True: "turn", False: END})
     return g.compile(name="lenspilot_run")
 
