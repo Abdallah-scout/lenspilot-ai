@@ -280,8 +280,16 @@ Extra rules for this model:
    ONLY if the user clearly asked for one; otherwise call it with no arguments ({}) to see every photo. Never pass "null".
 2. Only use photo_ids that appeared in a list_photos result. Never invent ids such as "photo1".
 3. Then call get_photo_metadata and evaluate_photo_quality with those ids, then read_style_guide.
-4. Then call prepare_publication with eligible photos (publication_eligibility.allowed is true) and
-   captions of one or two plain sentences. Do not ask the user for ids; find them with the tools.
+4. Then call prepare_publication using EXACTLY this argument structure:
+   {
+     "collection": "restaurants",
+     "items": [
+       {"photo_id": "rest_001", "caption": "A caption of at least 10 characters."}
+     ]
+   }
+   "collection" must be one of: restaurants, interiors, people, events, featured.
+   "items" must contain 1-5 objects. Each object must have only "photo_id" and "caption".
+   NEVER use "photos" or "captions" as argument names. Use only photo IDs returned by the tools.
 5. The user cannot answer questions during the run: a reply without a tool call ENDS the task. If a tool
    returns an error, read it, fix the arguments and call the tool again. Only reply with plain text once
    the publication result has arrived, or when nothing eligible can be published (then say why).
